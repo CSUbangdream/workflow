@@ -4,15 +4,17 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import sqlite3
+import subprocess
 import sys
 from uuid import UUID, uuid4
 
 
 RUNS = Path(__file__).resolve().parents[1] / ".workflow" / "runs"
 ROLES = {"research", "execution", "analysis"}
-STAGES = ("route", "plan", "worker", "aggregate", "verify", "review", "deliver")
+STAGES = ("route", "plan", "worker", "aggregate", "verify", "review", "release", "deliver")
 REPAIR_LIMIT = 2
 
 
@@ -44,6 +46,45 @@ def result(data):
     require(text(value) or (isinstance(value, (dict, list)) and bool(value)),
             "result must be a nonempty string, object, or list")
     return value
+
+
+def release_fields(data):
+    if data.get("status") == "skipped":
+        require(text(data.get("reason")), "skipping release requires a reason")
+        return
+    require(data.get("status") == "committed", "release status must be committed or skipped")
+    commit = data.get("commit")
+    require(text(commit) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit),
+            "commit must be a full Git object ID")
+    doc = data.get("document")
+    require(text(doc) and str(PurePosixPath(doc)) == doc and doc != "."
+            and not PurePosixPath(doc).is_absolute() and ".." not in PurePosixPath(doc).parts
+            and "\\" not in doc, "document must be a repository-relative file path with / separators")
+    require(text(data.get("repository")), "repository must identify the local Git worktree")
+
+
+def check_release_commit(run_id, data):
+    repo = Path(data["repository"])
+    require(repo.is_absolute(), "repository must be an absolute path")
+    repo = repo.resolve()
+    commit = data["commit"]
+    doc = data["document"]
+
+    def git(*args):
+        cmd = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+        require(cmd.returncode == 0, cmd.stderr.decode("utf-8", "replace").strip()
+                or f"git {args[0]} failed for release {commit}")
+        return cmd.stdout
+
+    root = git("rev-parse", "--show-toplevel").decode("utf-8").strip()
+    require(repo == Path(root).resolve(), "repository must be the Git worktree root")
+    git("merge-base", "--is-ancestor", commit, "HEAD")
+    trailers = git("show", "-s", "--format=%(trailers:key=Workflow-Run,valueonly)", commit)
+    require(run_id.encode() in trailers.splitlines(), "commit is missing the matching Workflow-Run trailer")
+    changed = git("diff-tree", "--root", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", commit)
+    require(doc.encode() in changed.split(b"\0"), "release commit must change the version document")
+    require(run_id.encode() in git("cat-file", "blob", f"{commit}:{doc}"),
+            "committed version document is missing the run ID")
 
 
 def request_repair(state, data):
@@ -98,7 +139,7 @@ def transition(state, stage, data):
             request_repair(state, data)
         else:
             require(not issues, "resolve outstanding issues or use verdict retry")
-            state["next_stage"] = "review" if state["human_review"] else "deliver"
+            state["next_stage"] = "review" if state["human_review"] else state["after_acceptance"]
     elif stage == "review":
         decision = data.get("decision")
         require(decision in ("approve", "revise") and text(data.get("note")),
@@ -107,7 +148,10 @@ def transition(state, stage, data):
         if decision == "revise":
             request_repair(state, data)
         else:
-            state["next_stage"] = "deliver"
+            state["next_stage"] = state["after_acceptance"]
+    elif stage == "release":
+        release_fields(data)
+        state.update(release=data, next_stage="deliver")
     elif stage == "deliver":
         state.update(delivery=result(data), next_stage="done")
 
@@ -127,9 +171,13 @@ def load(db, run_id):
     events = [{"time": t, "stage": s, "data": json.loads(d)}
               for t, s, d in db.execute("SELECT time, stage, data FROM events ORDER BY rowid")]
     first = events[0]["data"]
+    # Completed runs from before the release stage retain their original event history.
+    legacy_delivery = ("workflow_version" not in first and events[-1]["stage"] == "deliver"
+                       and events[-2]["stage"] != "release")
     state = dict(id=run_id, task=first["task"], human_review=first["human_review"],
                  next_stage="route", repair_round=0, pending_workers=[], assigned_workers=[],
-                 results={}, acceptance=[], events=events)
+                 results={}, acceptance=[], events=events,
+                 after_acceptance="deliver" if legacy_delivery else "release")
     for event in events[1:]:
         transition(state, event["stage"], event["data"])
     return state
@@ -143,7 +191,7 @@ def run(args):
         with closing(sqlite3.connect(db_path(run_id))) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE events (time TEXT NOT NULL, stage TEXT NOT NULL, data TEXT NOT NULL)")
-            add_event(db, "begin", {"task": args.task, "human_review": args.human_review})
+            add_event(db, "begin", {"task": args.task, "human_review": args.human_review, "workflow_version": 2})
             return load(db, run_id)
 
     path = db_path(args.id)
@@ -157,6 +205,8 @@ def run(args):
         db.execute("BEGIN IMMEDIATE")
         state = load(db, args.id)
         transition(state, args.stage, payload)
+        if args.stage == "release" and payload["status"] == "committed":
+            check_release_commit(args.id, payload)
         add_event(db, args.stage, payload)
         return {key: state[key] for key in ("id", "next_stage", "pending_workers", "repair_round")}
 

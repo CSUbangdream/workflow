@@ -1,6 +1,6 @@
 ---
 name: team-workflow
-description: 在本项目通过 Codex 多 agent 处理需要调研、执行或分析的任务，独立核验、定向返工，或从用户指定的 run ID 恢复协作。
+description: 在本项目通过 Codex 多 agent 调研、执行和分析，独立验收后维护版本文档并提交本地 Git，支持定向返工及按 run ID 恢复。
 ---
 
 # 调度协议
@@ -27,6 +27,16 @@ description: 在本项目通过 Codex 多 agent 处理需要调研、执行或�
 | aggregate | Aggregator 读取所有仍有效的结果，输出按验收条件组织的证据、产物、分歧 | `result` |
 | verify | 独立的 Verifier 收到原始标准与聚合结果，可直接核对源文件、事实或实际运行测试 | `verdict` 为 pass 或 retry、`issues` 字符串数组、可选 `human_review` 和证据；retry 时必须附 `retry_workers` |
 | review | 如状态要求人工评审，向用户展示产物、证据和待决定的问题，等待用户真实回复 | 根据回复记录 `decision` 为 approve 或 revise、`note`；revise 时附 `retry_workers` |
-| deliver | Supervisor 将通过验证及所需评审的产物交给用户 | `result` 含最终产物、证据与限制 |
+| release | Supervisor 将验收结果交给 Execution，按下节更新版本文档并提交本地 Git，然后由 Supervisor 记录 | `status: committed`、`repository`（工作树根目录绝对路径）、`commit`（完整哈希）、`document`（仓库相对路径，用 `/`） |
+| deliver | Supervisor 交付产物及版本记录 | `result` 含最终产物、验收证据、限制及 release 中的提交和文档位置，跳过时附原因 |
 
 验证通过使用空的 issues 数组。验证失败或用户要求修改后，按 `show ID` 中的待办角色局部重订计划，保留原验收条件及未受影响的结果。只有汇总有误时指定 `retry_workers: []` 并重订空 worker 计划。每次修复后重新汇总并独立验证；最多两轮修复。如状态为 blocked，返回未解决事项和证据。人工回复前保持 review，完成时将 run ID 和交付物一并返回。
+
+## 验收后的本地版本归档
+
+仅在 `next_stage` 为 `release` 时开始。Supervisor 提供 run ID、已验收的改动范围、验证证据及目标工作树。原任务明确要求只读、禁止提交或仅交付对话结论时，遵循该约束，以 `{"status":"skipped","reason":"原任务中的具体约束"}` 记录。Git 故障应保留在 release，修复后恢复。
+
+1. Execution 先核对目标仓库、当前分支、暂存区、工作区和未跟踪文件。新建独立项目需要首次提交时，在目标项目根目录初始化本地仓库。恢复时先用 `git log HEAD --fixed-strings --grep="Workflow-Run: <ID>"` 查找已有提交（首次提交前没有 HEAD）。核对提交范围与文档条目，完整匹配时复用其哈希。若只写了文档，按 run ID 补全原条目。
+2. 沿用项目的版本文档和编号规则；没有约定时使用根目录的 `CHANGELOG.md`，按日期和完整 run ID 标识每次验收。在文档中保留既有历史，写清本次变更、影响和实际验收结果。文档条目使用 run ID 与 Git 关联，提交哈希由检查点记录。对没有业务文件改动但需要留档的交付，可单独提交版本条目。
+3. 将版本文档与属于本次验收的改动放入同一笔本地提交。对完全属于本次任务的文件，按明确路径暂存，用 `git commit --only -m "简述验收改动" -m "Workflow-Run: <ID>" -- <路径列表>` 提交。检查新增、删除和改名涉及的路径。同一文件混有他人改动时，核对并隔离本次差异后提交，保留原有暂存内容。核对实际提交的文件和差异，保护无关工作及本机检查点。此阶段只操作本地仓库。
+4. Execution 返回仓库根目录、完整提交哈希和版本文档路径。Supervisor 用 `record ID release` 登记。工具会核对当前分支可达的提交、提交尾注和该提交内的文档。若提交被中断、Git 身份缺失或提交钩子失败，检查实际结果并重试未完成的步骤；向用户报告仍需解决的具体问题和 run ID。
