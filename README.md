@@ -8,6 +8,8 @@
 
 ## 协作流程
 
+第一次用工作流开发完整产品，可以跟着[大型项目开发示例：多校区设备预约平台](docs/large-project-example.md)从立项走到上线交接。示例包含六个可复制的里程碑任务，以及人工签收、返工和中断恢复的具体做法。
+
 ```mermaid
 flowchart TD
   U[用户或外部任务] --> R[Router 分类与复杂度] --> S[Supervisor 规划与调度]
