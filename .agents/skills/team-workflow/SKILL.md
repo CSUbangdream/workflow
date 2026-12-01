@@ -15,6 +15,8 @@ description: 在本项目通过 Codex 多 agent 调研、执行和分析，独�
 
 每个任务包包含原请求、负责范围、验收项、允许的写入、有关的上游证据和期望产物。子代理把结果交还 Supervisor。只有 Supervisor 记录阶段事件，写入简明结论、证据位置、实际测试结果及未决问题；不要存储凭据和无关原始日志。需要详细追踪时在事件载荷中附上 agent ID。
 
+规划工程变更时，Supervisor 从项目根目录 `AGENTS.md` 的「工程变更约定」中选取与本次改动相关的条款，结合实际对象写入 `plan.acceptance`，并随任务包交给 Execution 和 Verifier。例如，修改导出按钮时，可要求它复用同页工具栏按钮的禁用与加载行为。Execution 在 worker 结果中附实现位置；Verifier 按同一验收项独立核对，将具体偏差交回对应角色修复。
+
 ## 阶段与检查点
 
 每次用 `record ID 阶段` 从 UTF-8 标准输入读取一个 JSON 对象，也支持 `--data`。下表列出最低字段，可附加证据、依赖和任务说明。在 PowerShell 中可使用 `@{...} | ConvertTo-Json -Depth 12 -Compress | python scripts/checkpoint.py record $id plan`；Windows PowerShell 5.1 先设置 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
