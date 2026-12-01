@@ -1,0 +1,6 @@
+# The main Codex session is the Supervisor.
+model = "gpt-6.2-astra"
+model_reasoning_effort = "high"
+
+[agents]
+max_threads = 3

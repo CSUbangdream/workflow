@@ -1,0 +1,4 @@
+interface:
+  display_name: "多 Agent 协作工作流"
+  short_description: "通过路由、专业分工、独立验证与局部重试交付可追踪的任务结果。"
+  default_prompt: "使用 $team-workflow 完成当前任务并验证交付结果。"
